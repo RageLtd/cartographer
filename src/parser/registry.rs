@@ -7,11 +7,13 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use tree_sitter::Language;
 
 use super::generic::GenericLanguage;
+use super::pack;
 
 /// Grammars statically linked into the binary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,10 +109,18 @@ impl LanguageDef {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+// A failed load is kept with its time, so that the files of one language do
+// not each wait on a download that is failing.
+type PackLanguages = Mutex<HashMap<&'static str, Result<&'static LanguageDef, (String, Instant)>>>;
+
+const PACK_RETRY_AFTER: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Default)]
 pub struct LanguageRegistry {
     languages: Vec<LanguageDef>,
     by_extension: HashMap<String, usize>,
+    /// `None` until `enable_pack`.
+    pack: Option<PackLanguages>,
 }
 
 impl LanguageRegistry {
@@ -137,15 +147,59 @@ impl LanguageRegistry {
         self.languages.push(def);
     }
 
-    pub fn for_path(&self, path: &str) -> Option<&LanguageDef> {
-        let ext = extension_of(path)?;
-        self.by_extension
-            .get(ext.as_str())
-            .map(|&idx| &self.languages[idx])
+    /// Offers the language pack's languages for extensions no registered
+    /// language owns. `cache_base` applies to the whole process.
+    pub fn enable_pack(&mut self, cache_base: &Path) -> Result<(), String> {
+        pack::configure(cache_base)?;
+        self.pack = Some(Mutex::default());
+        Ok(())
     }
 
+    pub fn has_pack(&self) -> bool {
+        self.pack.is_some()
+    }
+
+    /// `Ok(None)` for an unsupported extension. The first use of a pack
+    /// language loads it, which can download; `Err` is a failed load, which
+    /// is tried again once `PACK_RETRY_AFTER` has passed.
+    pub fn for_path(&self, path: &str) -> Result<Option<&LanguageDef>, String> {
+        let Some(ext) = extension_of(path) else {
+            return Ok(None);
+        };
+        if let Some(&idx) = self.by_extension.get(ext.as_str()) {
+            return Ok(Some(&self.languages[idx]));
+        }
+        let (Some(loaded), Some(name)) = (&self.pack, pack::language_for_extension(&ext)) else {
+            return Ok(None);
+        };
+        let mut loaded = loaded.lock().unwrap_or_else(PoisonError::into_inner);
+        match loaded.get(name) {
+            Some(Ok(def)) => return Ok(Some(def)),
+            Some(Err((message, at))) if at.elapsed() < PACK_RETRY_AFTER => {
+                return Err(message.clone())
+            }
+            Some(Err(_)) | None => {}
+        }
+        let tried = match pack::load(name) {
+            // Leaked like the grammar it holds, which is never unloaded.
+            Ok((grammar, generic)) => Ok(&*Box::leak(Box::new(LanguageDef {
+                name: name.to_string(),
+                extensions: Vec::new(),
+                grammar,
+                extractor: Extractor::Generic(Arc::new(generic)),
+            }))),
+            Err(message) => Err((message, Instant::now())),
+        };
+        loaded.insert(name, tried.clone());
+        tried.map(Some).map_err(|(message, _)| message)
+    }
+
+    /// Loads nothing, unlike `for_path`.
     pub fn supports_path(&self, path: &str) -> bool {
-        self.for_path(path).is_some()
+        extension_of(path).is_some_and(|ext| {
+            self.by_extension.contains_key(ext.as_str())
+                || (self.pack.is_some() && pack::language_for_extension(&ext).is_some())
+        })
     }
 
     pub fn languages(&self) -> &[LanguageDef] {
@@ -185,13 +239,18 @@ pub fn extension_of(path: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    fn registered<'a>(registry: &'a LanguageRegistry, path: &str) -> Option<&'a LanguageDef> {
+        registry
+            .for_path(path)
+            .expect("nothing is loaded without the pack")
+    }
+
     #[test]
     fn builtin_registry_maps_every_builtin_extension() {
         let registry = LanguageRegistry::builtin();
         for lang in BuiltinLanguage::ALL {
             for ext in lang.extensions() {
-                let def = registry
-                    .for_path(&format!("/src/file{ext}"))
+                let def = registered(&registry, &format!("/src/file{ext}"))
                     .unwrap_or_else(|| panic!("{ext} should map to {}", lang.name()));
                 assert_eq!(def.name, lang.name());
                 assert_eq!(
@@ -206,8 +265,8 @@ mod tests {
     #[test]
     fn unknown_or_missing_extension_is_unsupported() {
         let registry = LanguageRegistry::builtin();
-        assert!(registry.for_path("/src/main.py").is_none());
-        assert!(registry.for_path("/src/Makefile").is_none());
+        assert!(registered(&registry, "/src/main.py").is_none());
+        assert!(registered(&registry, "/src/Makefile").is_none());
         assert!(!registry.supports_path("/src/main.py"));
     }
 
@@ -228,14 +287,12 @@ mod tests {
             extractor: Extractor::Rust,
         });
 
-        let def = registry
-            .for_path("/src/lib.rs")
-            .expect(".rs stays supported");
+        let def = registered(&registry, "/src/lib.rs").expect(".rs stays supported");
         assert_eq!(def.name, "custom-rust");
         assert_eq!(registry.languages().len(), BuiltinLanguage::ALL.len() + 1);
         // Unrelated extensions are untouched.
         assert_eq!(
-            registry.for_path("/src/a.ts").map(|d| d.name.as_str()),
+            registered(&registry, "/src/a.ts").map(|d| d.name.as_str()),
             Some("typescript")
         );
         // Ownership follows the override.

@@ -5,6 +5,7 @@ pub mod extractor;
 pub mod fixtures;
 pub mod generic;
 pub mod manifest;
+pub mod pack;
 pub mod registry;
 pub mod resolver;
 pub mod ruby;
@@ -30,7 +31,7 @@ use self::ts_js::extract_ts_js;
 
 pub fn parse_file(registry: &LanguageRegistry, file_path: &str) -> Result<FileParseResult, String> {
     let lang = registry
-        .for_path(file_path)
+        .for_path(file_path)?
         .ok_or_else(|| match extension_of(file_path) {
             Some(ext) => format!("Unsupported file extension: {ext}"),
             None => format!("No extension: {file_path}"),

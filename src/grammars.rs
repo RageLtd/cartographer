@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use crate::constants::{grammars_dir, DATA_DIR_ENV};
+use crate::constants::{data_dir, grammars_dir, DATA_DIR_ENV};
 use crate::parser::manifest::{register_host_grammars, GrammarLoadError};
 use crate::parser::registry::LanguageRegistry;
 
@@ -20,10 +20,15 @@ pub struct RegistryReport {
 pub fn load_registry() -> RegistryReport {
     let mut registry = LanguageRegistry::builtin();
     let grammars_dir = grammars_dir();
-    let failures = match &grammars_dir {
+    let mut failures = match &grammars_dir {
         Some(dir) => register_host_grammars(&mut registry, dir),
         None => Vec::new(),
     };
+    if let Some(dir) = data_dir() {
+        if let Err(message) = registry.enable_pack(&dir) {
+            failures.push(GrammarLoadError { dir, message });
+        }
+    }
     RegistryReport {
         registry,
         grammars_dir,
@@ -75,6 +80,12 @@ pub fn run_cli(report: &RegistryReport) {
             owned.join(" ")
         };
         println!("{:<16} {:<8} {extensions}", def.name, source);
+    }
+    if report.registry.has_pack() {
+        println!(
+            "{:<16} {:<8} every other code language it has, loaded on first use",
+            "(language pack)", "pack"
+        );
     }
 
     if report.failures.is_empty() {

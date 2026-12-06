@@ -64,7 +64,10 @@ fn discovered_grammar_parses_files_end_to_end() {
     assert!(failures.is_empty(), "{failures:?}");
     assert_eq!(registry.languages().len(), BuiltinLanguage::ALL.len() + 1);
 
-    let def = registry.for_path("/p/main.tiny").expect(".tiny registered");
+    let def = registry
+        .for_path("/p/main.tiny")
+        .expect("a host grammar is already loaded")
+        .expect(".tiny registered");
     assert_eq!(def.name, "tiny");
     assert_eq!(
         def.extensions,

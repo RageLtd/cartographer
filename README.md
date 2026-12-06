@@ -55,9 +55,18 @@ In a JavaScript or TypeScript monorepo, local code includes the other packages o
 
 `tsconfig.json` path aliases are not followed.
 
+### Language pack
+
+Files in other programming languages are parsed with grammars from the [tree-sitter language pack](https://github.com/xberg-io/tree-sitter-language-pack), with nothing to install. Python, Go, Java, C, C++, C#, Kotlin, Swift, PHP, Lua and Scala are among them. A pack language is used when the pack has a tags query for it and it is a programming language; data and markup formats such as JSON and Markdown are not indexed.
+
+- The first file in a pack language makes Cartographer download the pack's parser bundle for the platform (about 28 MB) from the pack's GitHub release. It is kept under `~/.cartographer/tree-sitter-language-pack/` and no later run downloads it again. Without a network connection, files in that language fail to parse with the download error and the rest of the project is indexed.
+- The pack has no bundle for macOS on Intel, so pack languages are unavailable there.
+- Symbols come from the pack's tags query. Import edges exist for Python (`import` and `from … import` of modules in the project) and for C and C++ (`#include "…"`, not `#include <…>`). Files in the other pack languages can be searched by symbol and have no edges in the graph.
+- A built-in language or a host grammar that owns an extension is used in place of the pack.
+
 ### Host grammars
 
-Any other tree-sitter grammar can be added without rebuilding Cartographer. A grammar is a directory under `~/.cartographer/grammars/<name>/` (set `CARTOGRAPHER_HOME` to move the data dir):
+A grammar the pack does not have, or one you want your own queries for, can be added without rebuilding Cartographer. A grammar is a directory under `~/.cartographer/grammars/<name>/` (set `CARTOGRAPHER_HOME` to move the data dir):
 
 | File | Purpose |
 |------|---------|
@@ -210,4 +219,4 @@ cargo test               # Run all tests
 - **Language:** Rust (2021 edition)
 - **MCP SDK:** rmcp with `#[tool_router]` / `#[tool_handler]` macros
 - **Database:** SQLite, compiled into the binary (`rusqlite` with the `bundled` feature)
-- **Tree-sitter:** 0.27 runtime. Six grammars compiled in; others loaded at runtime from `~/.cartographer/grammars` (ABI 13–15)
+- **Tree-sitter:** 0.27 runtime. Six grammars compiled in; others loaded at runtime from the tree-sitter language pack or from `~/.cartographer/grammars` (ABI 13–15)

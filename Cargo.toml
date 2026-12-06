@@ -25,6 +25,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 libloading = "0.9"
 regex = "1.13.1"
 rusqlite = { version = "0.43", features = ["bundled"] }
+tree-sitter-language-pack = "1.29.0"
 
 [dev-dependencies]
 tempfile = "3"

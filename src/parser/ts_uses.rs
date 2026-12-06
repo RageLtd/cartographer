@@ -39,7 +39,7 @@ pub fn uses_in_file(
     symbol: &str,
 ) -> Result<FileUses, String> {
     let language = registry
-        .for_path(file_path)
+        .for_path(file_path)?
         .filter(|language| matches!(language.extractor, Extractor::TsJs))
         .ok_or_else(|| {
             format!("Finding uses is supported for TypeScript and JavaScript only: {file_path}")
